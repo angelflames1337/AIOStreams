@@ -1,0 +1,119 @@
+# Builds only aiostreams-desktop-linux-x64.flatpak for each new upstream desktop release.
+# The build steps follow upstream's .github/workflows/desktop-build.yml.
+name: Auto release Flatpak
+
+on:
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-flatpak
+
+env:
+  UPSTREAM: Viren070/AIOStreams
+  CARGO_ABOUT_VERSION: 0.9.2
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.latest.outputs.tag }}
+    steps:
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAT: ${{ secrets.PAT }}
+        run: |
+          TAG=$(git ls-remote --tags --refs "https://github.com/$UPSTREAM" 'desktop-v*' |
+            sed 's|.*refs/tags/||' | grep -E '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          [ -n "$TAG" ] || { echo "::error::No desktop release tag found"; exit 1; }
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$TAG already released"; exit 0
+          fi
+          [ -n "$PAT" ] || { echo "::error::Add the PAT repository secret first"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  flatpak:
+    needs: check
+    if: needs.check.outputs.tag != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      FLATPAK_WORK: ${{ github.workspace }}/flatpak-work
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Build the web app
+        run: |
+          pnpm install --frozen-lockfile --filter "@aiostreams/web..."
+          pnpm -F @aiostreams/web build:standalone
+        env:
+          LEAVE_OUT: webgpu-player,wasm
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@${{ env.CARGO_ABOUT_VERSION }}
+
+      - name: Make the licence files
+        working-directory: packages/desktop
+        run: |
+          target=x86_64-unknown-linux-gnu
+          mkdir -p licences
+          cargo about generate --config about.toml --target "$target" about.hbs -o "licences/$target.html"
+          cargo about generate --config about.toml --target "$target" --format json -o "licences/$target.json"
+
+      - name: Install Flatpak and the runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils python3-aiohttp python3-tomlkit
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          mkdir -p "$FLATPAK_WORK"
+          flatpak-builder --user --install-deps-from=flathub --install-deps-only "$FLATPAK_WORK/build" packages/desktop/linux/io.github.viren070.aiostreams.yml
+
+      - uses: actions/cache@v6
+        with:
+          path: flatpak-work/.flatpak-builder
+          key: auto-flatpak-${{ hashFiles('packages/desktop/linux/io.github.viren070.aiostreams.yml', 'packages/desktop/Cargo.lock') }}
+          restore-keys: auto-flatpak-
+
+      - name: Build the Flatpak
+        run: |
+          export VERSION="${TAG#desktop-v}"
+          perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' packages/desktop/Cargo.toml
+          grep -q "^version = \"$VERSION\"" packages/desktop/Cargo.toml
+          sh packages/desktop/scripts/make-flatpak.sh
+          mv "$FLATPAK_WORK/io.github.viren070.aiostreams.flatpak" "$RUNNER_TEMP/aiostreams-desktop-linux-x64.flatpak"
+
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          gh auth setup-git
+          git push "https://github.com/$GITHUB_REPOSITORY" "HEAD:refs/tags/$TAG"
+          gh release create "$TAG" "$RUNNER_TEMP/aiostreams-desktop-linux-x64.flatpak" \
+            -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "Linux x64 Flatpak build of $UPSTREAM $TAG"
+
+          if [ -n "$NTFY_TOPIC" ]; then
+            URL=$NTFY_TOPIC
+            [[ $URL == http* ]] || URL="https://ntfy.sh/$URL"
+            curl -fsS -d "AIOStreams $TAG Flatpak is ready: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
+              "$URL" || echo "::warning::ntfy alert failed"
+          fi
