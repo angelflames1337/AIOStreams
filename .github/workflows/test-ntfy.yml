@@ -1,0 +1,24 @@
+# Sends a test alert from GitHub's servers, the same way the release workflow does.
+name: Test ntfy alert
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: |
+          [ -n "$NTFY_TOPIC" ] || { echo "::error::Add the NTFY_TOPIC secret first"; exit 1; }
+          URL=$NTFY_TOPIC
+          [[ $URL == http* ]] || URL="https://ntfy.sh/$URL"
+          AUTH=()
+          if [ -n "$NTFY_TOKEN" ]; then AUTH=(-H "Authorization: Bearer $NTFY_TOKEN"); fi
+          curl -sS "${AUTH[@]}" -d "Test alert from GitHub" -w '\nHTTP %{http_code}\n' "$URL" | tee response.txt
+          tail -n 1 response.txt | grep -q '^HTTP 2'

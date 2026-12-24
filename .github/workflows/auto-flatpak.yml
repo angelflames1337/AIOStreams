@@ -113,6 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PAT }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
         run: |
           gh auth setup-git
           git push "https://github.com/$GITHUB_REPOSITORY" "HEAD:refs/tags/$TAG"
@@ -122,6 +123,8 @@ jobs:
           if [ -n "$NTFY_TOPIC" ]; then
             URL=$NTFY_TOPIC
             [[ $URL == http* ]] || URL="https://ntfy.sh/$URL"
-            curl -fsS -d "AIOStreams $TAG Flatpak is ready: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
+            AUTH=()
+            if [ -n "$NTFY_TOKEN" ]; then AUTH=(-H "Authorization: Bearer $NTFY_TOKEN"); fi
+            curl -fsS "${AUTH[@]}" -d "AIOStreams $TAG Flatpak is ready: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
               "$URL" || echo "::warning::ntfy alert failed"
           fi
