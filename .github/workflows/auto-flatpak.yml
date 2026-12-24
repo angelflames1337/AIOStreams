@@ -29,13 +29,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PAT: ${{ secrets.PAT }}
         run: |
+          # Fail fast on a bad token, before the long build
+          [ -n "$PAT" ] || { echo "::error::Add the PAT repository secret first"; exit 1; }
+          SCOPES=$(GH_TOKEN=$PAT gh api -i user | tr -d '\r' | grep -i '^x-oauth-scopes:') ||
+            { echo "::error::PAT is invalid, expired or not a classic token"; exit 1; }
+          for scope in repo workflow; do
+            echo "$SCOPES" | grep -qE "[ :]$scope(,|\$)" || { echo "::error::PAT is missing the $scope scope"; exit 1; }
+          done
+          echo "::notice::PAT is OK"
+
           TAG=$(git ls-remote --tags --refs "https://github.com/$UPSTREAM" 'desktop-v*' |
             sed 's|.*refs/tags/||' | grep -E '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
           [ -n "$TAG" ] || { echo "::error::No desktop release tag found"; exit 1; }
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "$TAG already released"; exit 0
           fi
-          [ -n "$PAT" ] || { echo "::error::Add the PAT repository secret first"; exit 1; }
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   flatpak:
